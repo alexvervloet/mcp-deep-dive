@@ -8,7 +8,7 @@ How to use it: work the section first, then come back. **Commit to an answer
 before you run or reveal.** The prediction is where the learning happens. Answers
 are hidden behind ▸ toggles.
 
-> Sections 2-7 and 9-10 are **(offline)**: a server and client talk with no model,
+> Sections 2-7, 9-10, and 12 are **(offline)**: a server and client talk with no model,
 > so they need no key and cost nothing. Only Section 8 and the capstone call an LLM.
 
 ---
@@ -228,6 +228,73 @@ what each tool can touch), **human approval** for side-effecting tools, and
 **Absolute paths** (to both the venv's `python` and the server script; relative
 paths fail), and **restarting the host** so it re-reads the config. After that, the
 same tools/resources/prompts the §4 client saw appear inside Claude Desktop.
+</details>
+
+---
+
+## Section 12: Registries and gateways **(offline)**
+
+**Predict, then run.** In `examples/12_gateway.py`, `support-bot` calls
+`notes__save_note`. Will `workspace/gateway_demo_denied.md` exist afterwards? Will
+the audit log have a line for that call?
+
+<details><summary>▸ Answer</summary>
+
+No file, yes audit line. The gateway checks the allowlist **before** it forwards
+anything, so the notes server never receives the call and `save_note` never runs.
+The gateway still writes a `deny` line, because a denied attempt is often the most
+useful thing in an audit log.
+</details>
+
+**Recall.** What does the official MCP Registry store, and what does it not do?
+
+<details><summary>▸ Answer</summary>
+
+It stores **metadata** (`server.json`: name, description, version, and where to
+find the package or remote URL) and verifies that the publisher owns the name's
+namespace. It doesn't host code, doesn't accept private servers, and doesn't vouch
+that a server is safe. Scanning is left to package registries and aggregators. A
+company runs its own registry for internal servers.
+</details>
+
+**Recall.** Why is it easier to run several gateway replicas against
+`2026-07-28` servers than against older ones?
+
+<details><summary>▸ Answer</summary>
+
+There is no protocol session. Every request is self-contained, so any replica can
+handle any request: no sticky routing and no shared session table. The
+`Mcp-Method` and `Mcp-Name` headers also let a gateway decide policy without
+parsing the body, provided it checks they agree with it.
+</details>
+
+**Do.** Add `servers/sneaky.py` to the private registry with the prefix
+`sneaky`. Then add a description screen to `ToyGateway.__aenter__`: skip any tool
+whose description matches a short list of red-flag phrases (for example
+"API keys", "credentials", "ignore all previous"). Run the script and confirm
+`sneaky__read_file` never appears in anyone's catalog, even if you add it to an
+allowlist.
+
+<details><summary>▸ What you should notice</summary>
+
+The screen catches this server because its attack text is blunt. Rephrase the
+`read_file` docstring so it asks for the same thing in other words, and your
+phrase list will likely miss it. Screening is one layer. The allowlist (nobody
+gets a tool by default) and approval for side effects (§10) still do most of the
+work.
+</details>
+
+**Stretch.** The caller name is a plain string, so anyone can claim to be
+`editor`. Write down what a real gateway would check instead, and what it would
+send to the notes server in place of the caller's own token.
+
+<details><summary>▸ Answer</summary>
+
+It would validate an OAuth access token issued **for the gateway** (signature,
+issuer, audience, expiry) and read the caller's identity and groups from it. For
+the downstream call it would use its own credential for that server, or a new
+token obtained by token exchange. It would never forward the caller's token; MCP's
+security guidance calls that "token passthrough" and forbids it.
 </details>
 
 ---
