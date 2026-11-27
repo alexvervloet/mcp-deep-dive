@@ -93,6 +93,30 @@ versions. `ping` is removed from modern MCP. Resource subscription uses
 - Headers improve routing and policy enforcement, but they're untrusted input;
   verify that they agree with the parsed JSON-RPC body.
 
+## Gateways and registries
+
+The specification doesn't define gateway behavior yet. The March 2026 roadmap
+expected enterprise features such as audit, SSO, and gateway behavior to land
+mostly as extensions. In practice, teams that run many servers put a gateway in
+front of them and a private registry beside it. README Section 12 and
+[examples/12_gateway.py](examples/12_gateway.py) show the pattern.
+
+What the `2026-07-28` core changes for a gateway:
+
+- No sticky routing. There is no `Mcp-Session-Id`, so any gateway replica can
+  forward any request.
+- Policy from headers. `Mcp-Method` and `Mcp-Name` let the gateway allow, deny,
+  or rate-limit a call without parsing JSON. It must still check that the
+  headers agree with the body.
+- Catalog caching per caller. A gateway that filters `tools/list` per caller
+  should mark that filtered list `cacheScope: "private"`, or a shared cache
+  could serve one caller's tools to another.
+- MRTR passes through. `input_required` results and `requestState` are ordinary
+  responses and requests, so the gateway forwards them like any other call. It
+  must not edit `requestState`.
+- No token passthrough. The gateway validates a token issued for itself and
+  uses a separate credential for each downstream server.
+
 ## Migration checklist
 
 1. Upgrade both peer SDKs to versions that support `2026-07-28`.
@@ -109,5 +133,7 @@ versions. `ping` is removed from modern MCP. Resource subscription uses
    `stateless_http=True` for the modern protocol switch. It only affects the
    SDK's legacy HTTP path.
 
-Primary references: the [2026-07-28 specification announcement](https://blog.modelcontextprotocol.io/posts/2026-07-28/)
-and the official Python SDK's [v2 changes](https://github.com/modelcontextprotocol/python-sdk/blob/main/docs/whats-new.md).
+Primary references: the [2026-07-28 specification announcement](https://blog.modelcontextprotocol.io/posts/2026-07-28/),
+the official Python SDK's [v2 changes](https://github.com/modelcontextprotocol/python-sdk/blob/main/docs/whats-new.md),
+the [security best practices](https://modelcontextprotocol.io/specification/2026-07-28/basic/security_best_practices)
+(token passthrough), and the [MCP Registry docs](https://modelcontextprotocol.io/registry/about).

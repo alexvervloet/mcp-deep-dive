@@ -5,8 +5,8 @@ the open standard for handing an LLM tools, data, and prompts from a separate pr
 You'll build MCP servers, write a client that talks to them, and finally let a model drive
 those tools over the protocol, understanding every moving part along the way. The three
 primitives (tools, resources, prompts), self-describing JSON-RPC requests, stdio against
-HTTP transports, MRTR, cacheable discovery, wiring a server into a real host, and the
-security model. It targets MCP `2026-07-28` and the official Python SDK v2.
+HTTP transports, MRTR, cacheable discovery, wiring a server into a real host, the
+security model, and the registry and gateway pattern for running many servers. It targets MCP `2026-07-28` and the official Python SDK v2.
 
 Here's what makes this repo click. Most of it runs offline and free. A server and a client
 talk to each other with no model involved, so Sections 2 through 7 (your first server, the
@@ -310,6 +310,127 @@ server during development with `mcp dev servers/toolbox.py`.
 
 ---
 
+## 12. MCP at company scale: registries and gateways
+
+```bash
+python examples/12_gateway.py     # offline, no key
+```
+
+Section 11 wired one server into one host by hand. That stops working when a company
+has dozens of servers and hundreds of people and agents calling them. Each host would
+need its own config, its own credentials for every server, and its own idea of who may
+call what. Nobody could answer "who called the payroll tool last Tuesday?" The pattern
+teams use instead has two parts: a **registry** that says which servers exist, and a
+**gateway** that every tool call passes through.
+
+### The registry: a catalog of servers
+
+The official [MCP Registry](https://modelcontextprotocol.io/registry/about) at
+`registry.modelcontextprotocol.io` is a catalog of public MCP servers. It stores
+**metadata, not code**. Each entry is a `server.json` document. Three fields are
+required: `name`, `description`, and `version`. The name is reverse-DNS, like
+`io.github.alice/weather`, and the registry checks that the publisher owns that GitHub
+account or domain. The entry then points at where the server lives: `packages` for
+something you install (npm, PyPI, a Docker image) or `remotes` for a URL you connect to.
+
+```bash
+curl 'https://registry.modelcontextprotocol.io/v0.1/servers?search=filesystem&limit=3'
+```
+
+That is a plain REST API, and the `v0.1` path is the version the maintainers froze for
+integrators. Three caveats, as of November 2026. The registry is still labeled a
+**preview**, so data resets or breaking changes may still happen before general
+availability. It is meant to be read by downstream aggregators and marketplaces, not
+by every host directly. And it does not accept private servers. A company runs its
+**own** registry for internal servers, ideally one that implements the same OpenAPI
+spec so hosts can read it the same way. Listing a server in a registry says nothing
+about whether it is safe. The official registry leaves security scanning to package
+registries and aggregators.
+
+### The gateway: one front door for tool calls
+
+A gateway is a proxy that sits between callers and many MCP servers. Callers connect
+to one URL. The gateway is where the company puts the controls it would otherwise have
+to rebuild in every host:
+
+- **Central auth.** Callers sign in once, through the company's identity provider. The
+  gateway checks a token issued for the gateway itself. It then gets a separate
+  credential for each downstream server. It must not forward the caller's token: the
+  MCP security guidance forbids that ("token passthrough") because the downstream
+  server can't tell who is really calling.
+- **Secret custody.** Server API keys live in the gateway, not on laptops.
+- **Per-team allowlists.** The payroll team sees payroll tools. Everyone else doesn't.
+  Filtering the catalog also shrinks the tool list each model reads.
+- **Audit logs.** One line per call: who, which tool, when, allowed or denied.
+- **Rate limits and quotas** per caller or per tool.
+- **Screening tool descriptions.** A gateway can check descriptions when a server is
+  registered and block or flag ones that look like the attack in §10. This is a filter,
+  not a guarantee; a determined attacker can phrase an injection that passes a check.
+
+The `2026-07-28` core makes gateways simpler to run. Requests carry no session, so the
+gateway needs no sticky routing and no shared session table. Any gateway replica can
+take any request. The `Mcp-Method` and `Mcp-Name` headers from §9 let it make a policy
+decision without parsing the JSON body, as long as it also checks that the headers
+match the body. The tradeoff is that the gateway becomes a single point of failure and a
+high-value target. It needs the same uptime and hardening as any other front door.
+
+### What `12_gateway.py` shows
+
+[examples/12_gateway.py](examples/12_gateway.py) puts a small gateway in front of two
+servers you already know, `calculator.py` and `notes.py`. It reads a two-entry private
+registry shaped like `server.json`, connects to both servers, and prefixes each tool
+name with its server (`calc__calculator`, `notes__save_note`) so two servers can't
+collide on a name. Then three callers use it:
+
+- `support-bot` may calculate and search notes. Its `tools/list` shows only those two
+  tools. When it tries `notes__save_note`, the gateway refuses, and the script checks
+  that no file was written. The notes server never saw the call.
+- `editor` may search and save notes, and is refused the calculator.
+- `intruder` is not in the policy at all, so it sees no tools and every call is denied.
+
+Every call, allowed or denied, appends one JSON line to `workspace/gateway_audit.jsonl`.
+The log keeps argument names and a hash of the values, not the raw values, since
+arguments can hold personal data. Some teams must log full parameters for compliance;
+that is a choice with storage and access costs.
+
+What this toy leaves out matters more than what it has. The caller is a string the
+script passes in. Anyone could claim to be `editor`. A real gateway gets the caller
+from a verified token, does token exchange or uses stored secrets for each server, and
+speaks MCP over HTTP on both sides. This one is a Python class so the policy logic
+stays readable. It has no rate limits, no description screening, and no TLS.
+
+### Who builds these, and where the spec stands
+
+You don't have to build one. At the April 2026 MCP Dev Summit in New York, speakers
+and sponsors including AWS, Uber, Docker, Kong, and Solo.io converged on the same
+gateway-plus-registry shape ([InfoQ report](https://infoq.com/news/2026/04/aaif-mcp-summit)). AWS open-sourced an
+[MCP Gateway and Registry](https://aws.amazon.com/blogs/opensource/governing-ai-assets-at-scale-with-mcp-gateway-and-registry/)
+(Apache 2.0) that records an audit entry for each tool call and plugs into existing
+identity providers. Kong added an MCP Registry to its Konnect product in technical
+preview. These products change fast, so check their current docs before you pick one.
+
+The protocol itself does not define gateway behavior yet. The
+[March 2026 roadmap](https://blog.modelcontextprotocol.io/posts/2026-mcp-roadmap/)
+named enterprise readiness a priority, covering audit trails, SSO-integrated auth,
+gateway behavior, and configuration portability, and said most of it would land as
+extensions rather than core changes. The current
+[roadmap](https://modelcontextprotocol.io/development/roadmap) narrows that to agent
+identity and enterprise-ready security, such as proof-of-possession tokens and token
+exchange for agents acting for a user. Until a standard lands, each gateway product
+does policy and audit its own way.
+
+### MCP and A2A
+
+MCP is not the only agent protocol you will hear about. MCP is vertical: it connects
+one agent to tools and data. **A2A** (Agent2Agent) is horizontal: it lets one agent
+hand work to another agent, which may run its own model and its own MCP servers. They
+solve different problems and are often used together. A2A reached a stable v1.0 and, in
+August 2026, [joined the Agentic AI Foundation](https://a2a-protocol.org/latest/blog/2026/08/27/a-new-chapter-for-a2a-joining-the-agentic-ai-foundation/),
+the Linux Foundation group that also hosts MCP. The
+[Agent Harnesses dive](../agent-harness-deep-dive/README.md) covers A2A in depth.
+
+---
+
 ## The capstone: `assistant.py`
 
 Everything assembled into one runnable command. A multi-turn chat assistant whose every
@@ -349,6 +470,8 @@ more scale.
 - **MRTR resolvers.** Typed elicitation or model assistance returned as `input_required`,
   never pushed down a hidden back-channel.
 - **OAuth and remote servers.** Authenticating to hosted MCP servers you don't run.
+- **A real gateway.** Replace the toy in §12 with a maintained gateway, and put real
+  identity and token exchange in front of it.
 - **Real third-party servers.** Wire the official filesystem, GitHub, or Postgres servers
   into Claude Desktop and feel the write-once-use-anywhere payoff.
 - **Streaming results and long-running tools.** Progress notifications over the protocol.
@@ -369,7 +492,8 @@ live path.
 | Tool/resource text is read as-is | **Guardrails** on everything a server returns; it's untrusted input (§10) |
 | stdio subprocess on your machine | **Auth'd HTTP** servers with TLS, rate limits, and least-privilege creds |
 | The host loop prints a trace | **Observability**: structured traces of every tool call, with cost |
-| One server, hard-coded | A **registry** of approved servers, versioned and health-checked |
+| One server, hard-coded | A **registry** of approved servers, versioned and health-checked (§12) |
+| Each host holds its own server credentials | A **gateway** with central auth, per-team allowlists, and an audit line per call (§12) |
 
 The general ops machinery (observability, cost, reliability, caching, guardrails, prompt
 versioning, eval gates) gets built from scratch and wired into one running app in
@@ -410,10 +534,11 @@ examples/
   09_security.py            ← a hostile server; attacks & defenses (offline)
   10_multi_round_trip.py    ← typed input_required / MRTR loop (offline)
   11_cacheable_catalogs.py  ← ttlMs/cacheScope + client cache hit (offline)
+  12_gateway.py             ← toy gateway + private registry: allowlist, audit (offline)
 ```
 
 (`workspace/` is created by the notes/toolbox servers' `save_note` tool and is
-git-ignored.)
+git-ignored. `examples/12_gateway.py` also appends its audit log there.)
 
 ---
 
